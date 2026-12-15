@@ -28,7 +28,7 @@ warnings.filterwarnings("ignore", category=DeprecationWarning)
 warnings.filterwarnings("ignore", category=FutureWarning)
 
 # ---------------------------------------------------------------- settings
-CHUNK_ROWS = 100_000  # Larger chunks reduce per-chunk overhead on large CSV files.
+CHUNK_ROWS = 50_000  # Smaller chunks keep memory low on Streamlit Cloud.
 # FM ODC source data is limited to Excel columns A:CN (92 columns).
 # Any extra source columns after CN (for example CO:CP) are ignored.
 BASE_INPUT_COLS = 92
@@ -123,6 +123,21 @@ NEW_COLS = (
 )
 REQUIRED = KNOWN_DT_COLS + ["destination_hub", "order_status", "first_manifest_status", "Breach_Flag_48h", "in_transit", "bagging_dc_name"]
 DATE_PAT = re.compile(r"^\s*\d{1,2} [A-Za-z]{3},? \d{4}")
+
+# Only these columns are read from the uploaded FM file (matched by header NAME, not position).
+# All other columns are skipped while reading, which saves a lot of memory and time.
+WANTED_INPUT_COLS = [
+    "picked_date", "awb_number", "Client", "order_status", "pickup_hub",
+    "recd_at_pickup_hub_date", "manifest_creation_at_pickup_hub", "manifest_intransit_from_pickup_hub",
+    "manifest_received_at_odc_metadata", "manifest_intransit_from_odc_metadata",
+    "manifest_received_bagging_dc", "shipment_received_at_bagging_dc", "manifest_ODC_creation_date",
+    "manifest_intransit_from_odc", "origin_city", "origin_dc", "bagging_dc_name", "revised_bagging_dc",
+    "destination_hub", "destination_dc", "manifest_code", "seal_number", "Seal_type",
+    "POST_manifest_code", "POST_manifest_seal_number", "volumetric_flag", "manifest_status",
+    "POST_ODC", "POST_manifest_Destination_name",
+]
+# The formulas also need in_transit, first_manifest_status, Breach_Flag_48h (they are inside REQUIRED).
+NEEDED_INPUT_COLS = set(WANTED_INPUT_COLS) | set(REQUIRED)
 
 
 # ---------------------------------------------------------------- helpers
@@ -221,7 +236,7 @@ def iter_chunks(upl, size=CHUNK_ROWS):
     kind, f, comp = _open_inner(upl)
     if kind == "csv":
         for ch in pd.read_csv(f, dtype=str, keep_default_na=False, chunksize=size,
-                              usecols=range(BASE_INPUT_COLS),
+                              usecols=lambda c: str(c).strip() in NEEDED_INPUT_COLS,
                               compression=comp or "infer", encoding="utf-8",
                               encoding_errors="replace", engine="c"):
             ch.columns = [str(c).strip() for c in ch.columns]
@@ -232,15 +247,17 @@ def iter_chunks(upl, size=CHUNK_ROWS):
         wb = load_workbook(f, read_only=True, data_only=True)
         ws = wb[wb.sheetnames[0]]
         rows = ws.iter_rows(values_only=True)
-        header = [str(c).strip() if c is not None else "" for c in next(rows)][:BASE_INPUT_COLS]
+        header_all = [str(c).strip() if c is not None else "" for c in next(rows)]
+        idx = [i for i, h in enumerate(header_all) if h in NEEDED_INPUT_COLS]
+        header = [header_all[i] for i in idx]
         buf = []
         for r in rows:
-            buf.append([cell_to_str(v) for v in r[:BASE_INPUT_COLS]])
+            buf.append([cell_to_str(r[i]) if i < len(r) else "" for i in idx])
             if len(buf) >= size:
-                yield pd.DataFrame(buf, columns=header[: len(buf[0])])
+                yield pd.DataFrame(buf, columns=header)
                 buf = []
         if buf:
-            yield pd.DataFrame(buf, columns=header[: len(buf[0])])
+            yield pd.DataFrame(buf, columns=header)
         return
     if kind == "xlsb":
         from pyxlsb import open_workbook
@@ -248,12 +265,12 @@ def iter_chunks(upl, size=CHUNK_ROWS):
             with wb.get_sheet(1) as sh:
                 rows = sh.rows()
                 first = next(rows)
-                header = [str(c.v).strip() if c.v is not None else "" for c in first][:BASE_INPUT_COLS]
+                header_all = [str(c.v).strip() if c.v is not None else "" for c in first]
+                idx = [i for i, h in enumerate(header_all) if h in NEEDED_INPUT_COLS]
+                header = [header_all[i] for i in idx]
                 buf = []
                 for r in rows:
-                    vals = [cell_to_str(c.v) for c in r[:BASE_INPUT_COLS]]
-                    vals += [""] * (len(header) - len(vals))
-                    buf.append(vals[: len(header)])
+                    buf.append([cell_to_str(r[i].v) if i < len(r) else "" for i in idx])
                     if len(buf) >= size:
                         yield pd.DataFrame(buf, columns=header)
                         buf = []
@@ -1081,7 +1098,7 @@ def main():
                           st.session_state.get("download_file_name", "FM_ODC_final.csv"))
                 )
 
-        if permanent_path and os.path.exists(permanent_path):
+        if permanent_path and os.path.exists(permanent_path) and hasattr(os, "startfile"):
             if st.button("Open Output Folder"):
                 try:
                     os.startfile(os.path.dirname(permanent_path))
