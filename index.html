@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FM-to-ODC-Dashboard-48hrs-NCR</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<style>
+body{font-family:'Segoe UI',Arial,sans-serif;margin:0;background:#f4f6fb;color:#1f2937}
+header{background:#1f3864;color:#fff;padding:18px 24px}h1{margin:0 0 4px;font-size:22px}header div{font-size:13px;opacity:.85}
+main{max-width:1250px;margin:auto;padding:14px}.card{background:#fff;border-radius:10px;padding:16px;margin:12px 0;box-shadow:0 1px 4px #0002}
+.up{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px}h3{margin:0 0 8px;font-size:16px;color:#1f3864}
+button{background:#1f3864;color:#fff;border:0;border-radius:6px;padding:10px 18px;font-size:15px;cursor:pointer;margin-right:8px}button:disabled{opacity:.4;cursor:default}
+.bar{height:10px;background:#e5e7eb;border-radius:5px;margin-top:12px}.bar i{display:block;height:10px;background:#1f3864;border-radius:5px;width:0}
+.w{overflow-x:auto}table{border-collapse:collapse;font-size:14px;margin-bottom:16px}th{background:#1f3864;color:#fff;padding:7px 10px;white-space:nowrap}
+td{padding:6px 10px;border-bottom:1px solid #e5e7eb;text-align:center;white-space:nowrap}td:first-child{text-align:left}tr.t td{font-weight:700;background:#eef1f7}
+</style></head><body>
+<header><h1>FM-to-ODC-Dashboard-48hrs-NCR</h1><div>Files are processed inside your own browser. Nothing is uploaded to any server.</div></header>
+<main>
+<div class="card up">
+<div><h3>1) FM ODC Dashboard File</h3><input type="file" id="f1" accept=".csv,.gz"><p id="o1">CSV or CSV.GZ, any size</p></div>
+<div><h3>2) Lane Mapping File</h3><input type="file" id="f2" accept=".csv,.xlsx,.xlsm,.xls"><p id="o2">Needs: hub_name, Next Location, Lane Type, Lane STD</p></div>
+</div>
+<div class="card"><button id="go" disabled>Generate File</button><button id="dl" disabled>Download Final File (CSV)</button>
+<div class="bar"><i id="pb"></i></div><p id="st">Choose both files, then click Generate File.</p></div>
+<div class="card" id="warn" hidden></div>
+<div class="card w" id="sum" hidden></div>
+</main>
+<script>
+// ---- Columns kept in the final file (edit this list to add/remove columns; formula columns are always added) ----
+const KEEP=["picked_date","awb_number","Client","order_status","pickup_hub","recd_at_pickup_hub_date","manifest_creation_at_pickup_hub","manifest_intransit_from_pickup_hub","manifest_received_at_odc_metadata","manifest_intransit_from_odc_metadata","manifest_received_bagging_dc","shipment_received_at_bagging_dc","manifest_ODC_creation_date","manifest_intransit_from_odc","origin_city","origin_dc","bagging_dc_name","revised_bagging_dc","destination_hub","destination_dc","manifest_code","seal_number","Seal_type","POST_manifest_code","POST_manifest_seal_number","volumetric_flag","manifest_status","POST_ODC","POST_manifest_Destination_name"];
+const DT=["picked_date","recd_at_pickup_hub_date","manifest_creation_at_pickup_hub","manifest_intransit_from_pickup_hub","manifest_received_at_odc_metadata","manifest_intransit_from_odc_metadata","manifest_received_bagging_dc","shipment_received_at_bagging_dc","manifest_ODC_creation_date"];
+const NORM=DT.concat(["manifest_intransit_from_odc"]),NS=new Set(NORM);
+const CHK=DT.slice(1,8).map((s,i)=>"("+(i+1)+")"+s);
+const NEW=["Lane","Type","Cut_Off","Processing ","Processing_cut_off","Picked Data","M_creation_date","M_creation_Time","Remarks (1st Check)","Last_Vehicle Recieved time","Bucket"].concat(CHK,["Final FM MIss (2 Check)","Report Error (3 Check)","Date_24Hrs","Date_46Hrs","24Hrs Cut_off","48Hrs Cut_off (4 Check)","FInal (5 Check)","Final_Remarks"]);
+const REQ=DT.concat(["destination_hub","order_status","first_manifest_status","Breach_Flag_48h","in_transit","bagging_dc_name"]);
+const NEEDSET=new Set(KEEP.concat(REQ));
+const $=i=>document.getElementById(i),p2=n=>String(n).padStart(2,"0"),D=864e5;
+const esc=s=>String(s).replace(/[&<>]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));
+const norm=v=>v==null?"":String(v).replace(/\u00a0/g," ").trim().toLowerCase().replace(/\s+/g," ");
+const MON={jan:0,feb:1,mar:2,apr:3,may:4,jun:5,jul:6,aug:7,sep:8,oct:9,nov:10,dec:11};
+function pdt(v){let s=String(v==null?"":v).trim().replace(/,/g,"");if(!s)return NaN;let m;
+ if(m=s.match(/^(\d{1,2}) ([A-Za-z]{3})[a-z]* (\d{4})(?: (\d{1,2}):(\d{2})(?::(\d{2}))?)?/)){const mo=MON[m[2].toLowerCase()];return mo===undefined?NaN:Date.UTC(+m[3],mo,+m[1],+(m[4]||0),+(m[5]||0),+(m[6]||0))}
+ if(m=s.match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?/))return Date.UTC(+m[1],+m[2]-1,+m[3],+(m[4]||0),+(m[5]||0),+(m[6]||0));
+ if(m=s.match(/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{4})(?: (\d{1,2}):(\d{2})(?::(\d{2}))?)?/))return Date.UTC(+m[3],+m[2]-1,+m[1],+(m[4]||0),+(m[5]||0),+(m[6]||0));
+ if(/^\d+(\.\d+)?$/.test(s))return Date.UTC(1899,11,30)+Math.round(+s*D);return NaN}
+const fd=t=>{const d=new Date(t);return d.getUTCFullYear()+"-"+p2(d.getUTCMonth()+1)+"-"+p2(d.getUTCDate())};
+const ft=t=>{const d=new Date(t);return p2(d.getUTCHours())+":"+p2(d.getUTCMinutes())+":"+p2(d.getUTCSeconds())};
+const fdt=t=>isNaN(t)?"":fd(t)+" "+ft(t);
+function hms(x){if(x==null||isNaN(x))return"-";let s=Math.round(x*86400);const g=s<0?"-":"";s=Math.abs(s);return g+p2(Math.floor(s/3600))+":"+p2(Math.floor(s%3600/60))+":"+p2(s%60)}
+function days(v){if(v==null)return NaN;if(typeof v==="number")return v;const s=String(v).trim(),m=s.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?/);if(m)return(+m[1]*3600+ +m[2]*60+ +(m[3]||0))/86400;return s===""?NaN:Number(s)}
+const q=v=>/[",\n\r]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v;
+
+// ---- Streaming CSV reader (handles quoted commas, keeps only needed columns) ----
+let NEEDV=null;
+async function csvRows(stream,onRow,onChunk){const rd=stream.getReader(),dec=new TextDecoder();let tail="",row=[];
+ const unq=f=>f.charCodeAt(0)===34?f.slice(1,-1).replace(/""/g,'"'):f;
+ const add=(s,a,b)=>row.push(!NEEDV||NEEDV[row.length]?unq(s.slice(a,b)):"");
+ for(;;){const {done,value}=await rd.read();const s=tail+(done?dec.decode():dec.decode(value,{stream:true}));
+  let i=0,fs=0,inq=false;const n=s.length;
+  while(i<n){const c=s.charCodeAt(i);
+   if(inq){if(c===34){if(i+1>=n&&!done)break;if(s.charCodeAt(i+1)===34){i+=2;continue}inq=false}i++;continue}
+   if(c===34)inq=true;
+   else if(c===44){add(s,fs,i);fs=i+1}
+   else if(c===10){add(s,fs,s.charCodeAt(i-1)===13?i-1:i);fs=i+1;const r=row;row=[];onRow(r)}
+   i++}
+  tail=s.slice(fs);if(onChunk)onChunk();
+  if(done){if(tail.length){add(tail,0,tail.endsWith("\r")?tail.length-1:tail.length);onRow(row)}break}}}
+
+// ---- Mapping file ----
+function buildMap(rows){const keys=Object.keys(rows[0]||{}),k=n=>keys.find(x=>x.trim().toLowerCase()===n.toLowerCase());
+ const h=k("hub_name"),nx=k("Next Location"),ty=k("Lane Type"),sd=k("Lane STD");
+ const miss=[["hub_name",h],["Next Location",nx],["Lane Type",ty],["Lane STD",sd]].filter(a=>!a[1]).map(a=>a[0]);
+ if(miss.length)throw Error("Mapping file me ye columns nahi mile: "+miss.join(", "));
+ const hub=new Map(),lane=new Map();
+ for(const r of rows){const a=norm(r[h]);if(a&&!hub.has(a))hub.set(a,String(r[nx]==null?"":r[nx]).trim());
+  const b=norm(r[nx]);if(b&&!lane.has(b))lane.set(b,{t:String(r[ty]==null?"":r[ty]).trim(),c:days(r[sd])})}
+ return{hub,lane}}
+async function readMap(f){let rows=[];NEEDV=null;
+ if(/\.csv$/i.test(f.name)){let hd=null;await csvRows(f.stream(),r=>{if(!hd){hd=r.map(x=>x.trim());return}const o={};hd.forEach((h,i)=>o[h]=r[i]);rows.push(o)})}
+ else{const wb=XLSX.read(new Uint8Array(await f.arrayBuffer()),{type:"array"});rows=null;
+  for(const s of wb.SheetNames){const js=XLSX.utils.sheet_to_json(wb.Sheets[s],{defval:"",raw:true}),ks=js[0]?Object.keys(js[0]).map(x=>x.trim().toLowerCase()):[];if(ks.includes("hub_name")&&ks.includes("next location")){rows=js;break}}
+  if(!rows)throw Error("Mapping sheet nahi mili (hub_name aur Next Location wali)")}
+ return buildMap(rows)}
+
+// ---- Main processing ----
+async function run(file,MP){const t0=Date.now();let got=0,ix=null,n=0;const blobs=[],buf=[],cnt=new Map(),unm=new Map(),bad={};NEEDV=null;
+ let src=file.stream().pipeThrough(new TransformStream({transform(c,k){got+=c.length;k.enqueue(c)}}));
+ if(/\.gz$/i.test(file.name)){if(!window.DecompressionStream)throw Error("Is browser me .gz support nahi hai. Latest Chrome ya Edge use karo.");src=src.pipeThrough(new DecompressionStream("gzip"))}
+ await csvRows(src,row=>{
+  if(!ix){const hd=row.map(x=>x.trim());ix={};hd.forEach((h,i)=>{if(NEEDSET.has(h)&&!(h in ix))ix[h]=i});
+   const ms=REQ.filter(c=>!(c in ix));if(ms.length)throw Error("FM file me ye zaroori columns nahi mile: "+ms.join(", "));
+   NEEDV=hd.map(h=>NEEDSET.has(h));bad.__missing=KEEP.filter(c=>!(c in ix));buf.push(KEEP.concat(NEW).map(q).join(","));return}
+  if(row.length<5)return;
+  const g=c=>{const i=ix[c];return i===undefined?"":(row[i]||"").trim()};
+  const T={};for(const c of NORM){const s=g(c),t=pdt(s);if(s&&isNaN(t))bad[c]=(bad[c]||0)+1;T[c]=t}
+  const pk=T.picked_date,pd=isNaN(pk)?NaN:Math.floor(pk/D)*D,bk=isNaN(pd)?NaN:pd+2*D+3*36e5;
+  const hubv=row[ix.destination_hub]||"";let lane=MP.hub.get(norm(hubv));if(lane===undefined){unm.set(hubv,(unm.get(hubv)||0)+1);lane="#N/A"}
+  const L=MP.lane.get(norm(lane)),type=L?L.t:"#N/A",cutd=L?L.c:NaN,cutTxt=L?hms(cutd):"#N/A",pc=L?cutd-1/24:NaN,pcTxt=L?hms(pc):"-";
+  const fl=CHK.map((_,i)=>{const s=T[DT[i+1]];return isNaN(s)?"":(s>bk?"FM Miss":"On Time")});
+  const f2=fl.includes("FM Miss")?"FM Miss":fl.includes("On Time")?"On Time":"";
+  const bn=isNaN(T.manifest_received_bagging_dc),bo=isNaN(T.shipment_received_at_bagging_dc),rerr=bn&&bo?"Report Error":(!bn&&!bo?"No Report Error":"");
+  const rnd=t=>isNaN(t)?NaN:Math.round(t/1000)*1000,d24=isNaN(pd)||isNaN(pc)?NaN:rnd(pd+D+pc*D),d48=isNaN(pd)||isNaN(pc)?NaN:rnd(pd+2*D+pc*D);
+  const pm=T.manifest_ODC_creation_date,mc=lim=>isNaN(pm)?"Not Manifested":(isNaN(lim)||pm<=lim?"Manifested on time":"Delay Manifested");
+  const c24=mc(d24),c48=mc(d48),f5=g("order_status").toUpperCase()==="IN_MANIFEST"&&g("first_manifest_status").toUpperCase()==="PARTIALLY_CLOSED"?"FM Miss":"FM ON time";
+  const ts=g("in_transit"),tr=ts===""?NaN:Number(ts),conn=!isNaN(tr)&&tr>=0&&tr<=48+30/3600;
+  const FR=conn?"Connected ON time":f2==="FM Miss"?"FM Miss":rerr==="Report Error"?"Report Error":c48==="Delay Manifested"?"Processing Miss-Delay Manifested":c48==="Not Manifested"?"Processing Miss-Not Manifested":c48==="Manifested on time"?"Dock Miss Delay connected":"";
+  const o=KEEP.map(c=>NS.has(c)?fdt(T[c]):(ix[c]===undefined?"":row[ix[c]]||""));
+  o.push(lane,type,cutTxt,"01:00:00",pcTxt,isNaN(pd)?"":fd(pd),isNaN(pm)?"":fd(pm),isNaN(pm)?"":ft(pm),g("Breach_Flag_48h").toLowerCase()==="no breach"?"Connected On Time":"Breach","03:00:00",fdt(bk),...fl,f2,rerr,isNaN(d24)?"-":fdt(d24),isNaN(d48)?"-":fdt(d48),c24,c48,f5,FR);
+  buf.push(o.map(q).join(","));n++;
+  const dc=(row[ix.bagging_dc_name]||"").trim()||"(Blank DC)",fr=FR||"(Blank Remark)",m=cnt.get(dc)||new Map();m.set(fr,(m.get(fr)||0)+1);cnt.set(dc,m);
+  if(buf.length>=20000){blobs.push(new Blob([buf.join("\n")+"\n"]));buf.length=0}
+ },()=>{$("pb").style.width=Math.min(99,got/file.size*100)+"%";$("st").textContent="Processing... "+n.toLocaleString()+" rows ("+Math.round((Date.now()-t0)/1000)+" sec)"});
+ if(buf.length)blobs.push(new Blob([buf.join("\n")+"\n"]));
+ return{blob:new Blob(["\uFEFF"].concat(blobs),{type:"text/csv"}),cnt,unm,bad,n,sec:Math.round((Date.now()-t0)/1000)}}
+
+function summary(cnt){const CAT=["Connected ON time","Dock Miss Delay connected","FM Miss","Processing Miss-Delay Manifested","Processing Miss-Not Manifested","Report Error"],m=new Map();
+ for(const [dc,mm] of cnt){const k=dc.toLowerCase()==="ncr tauru dc"?"NCR Bilaspur DC":dc,t=m.get(k)||new Map();for(const [r,v] of mm)t.set(r,(t.get(r)||0)+v);m.set(k,t)}
+ const dcs=[...m.keys()].sort((a,b)=>a.toLowerCase()<b.toLowerCase()?-1:1),tot=d=>[...m.get(d).values()].reduce((a,b)=>a+b,0),G=dcs.reduce((a,d)=>a+tot(d),0),val=(d,c)=>m.get(d).get(c)||0;
+ const tbl=pct=>{let h="<table><tr><th>Final_Remarks</th>"+dcs.map(d=>"<th>"+esc(d)+"</th>").join("")+"<th>Grand Total</th></tr>";
+  for(const c of CAT){const gt=dcs.reduce((a,d)=>a+val(d,c),0);h+="<tr><td>"+c+"</td>"+dcs.map(d=>"<td>"+(pct?(tot(d)?Math.round(val(d,c)/tot(d)*100):0)+"%":val(d,c))+"</td>").join("")+"<td>"+(pct?(G?Math.round(gt/G*100):0)+"%":gt)+"</td></tr>"}
+  return h+"<tr class=t><td>Grand Total</td>"+dcs.map(d=>"<td>"+(pct?"100%":tot(d))+"</td>").join("")+"<td>"+(pct?"100%":G)+"</td></tr></table>"};
+ return"<h3>Shipment Count Summary (DC-wise)</h3>"+tbl(0)+"<h3>Percentage Summary (DC-wise)</h3>"+tbl(1)}
+
+// ---- UI ----
+let MP=null,FILE=null,BLOB=null;
+const ck=()=>{$("go").disabled=!(FILE&&MP)};
+$("f1").onchange=e=>{FILE=e.target.files[0]||null;$("o1").textContent=FILE?FILE.name+" ("+(FILE.size/1048576).toFixed(1)+" MB)":"";ck()};
+$("f2").onchange=async e=>{MP=null;try{MP=await readMap(e.target.files[0]);$("o2").textContent="Mapping OK: "+MP.hub.size+" hubs, "+MP.lane.size+" lanes"}catch(x){$("o2").textContent="Error: "+x.message}ck()};
+$("go").onclick=async()=>{$("go").disabled=true;$("dl").disabled=true;$("sum").hidden=true;$("warn").hidden=true;BLOB=null;
+ try{const r=await run(FILE,MP);BLOB=r.blob;$("pb").style.width="100%";$("st").textContent="Done! "+r.n.toLocaleString()+" rows processed in "+r.sec+" sec. Click Download Final File (CSV) to save.";
+  $("sum").innerHTML=summary(r.cnt);$("sum").hidden=false;$("dl").disabled=false;
+  let w="";if(r.unm.size)w+="<b>Ye destination_hub mapping me nahi mile (Lane = #N/A):</b> "+[...r.unm].sort((a,b)=>b[1]-a[1]).slice(0,15).map(a=>esc(a[0])+" ("+a[1]+")").join(", ")+"<br>";
+  const ms=r.bad.__missing||[];delete r.bad.__missing;if(ms.length)w+="<b>Ye columns FM file me nahi mile (final file me blank):</b> "+ms.join(", ")+"<br>";
+  if(Object.keys(r.bad).length)w+="<b>Date samajh nahi aayi (blank maani gayi):</b> "+esc(JSON.stringify(r.bad));
+  if(w){$("warn").innerHTML=w;$("warn").hidden=false}
+ }catch(x){$("st").textContent="Error: "+x.message}
+ ck()};
+$("dl").onclick=()=>{if(!BLOB)return;const a=document.createElement("a"),d=new Date();a.href=URL.createObjectURL(BLOB);a.download="FM_ODC_final_"+d.getFullYear()+p2(d.getMonth()+1)+p2(d.getDate())+"_"+p2(d.getHours())+p2(d.getMinutes())+".csv";a.click()};
+</script></body></html>
